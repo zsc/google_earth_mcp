@@ -4,10 +4,12 @@ import pathlib
 import sys
 from typing import Any, Literal
 
+import anyio
 from mcp.server.fastmcp import FastMCP
 from .http_kml import KmlHttpServer
 from .kml import count_placemarks, validate_kml_id
 from .state import State
+from .stdio_transport import filtered_stdio_server
 
 
 def _ok(**payload: Any) -> dict[str, Any]:
@@ -233,7 +235,18 @@ def run(*, bind: str, port: int, state_dir: pathlib.Path, write_root: pathlib.Pa
             state.save()
         return _ok()
 
+    async def _run_stdio() -> None:
+        async with filtered_stdio_server(ignore_invalid_json=sys.stdin.isatty()) as (
+            read_stream,
+            write_stream,
+        ):
+            await mcp._mcp_server.run(  # type: ignore[attr-defined]
+                read_stream,
+                write_stream,
+                mcp._mcp_server.create_initialization_options(),  # type: ignore[attr-defined]
+            )
+
     try:
-        mcp.run(transport="stdio")
+        anyio.run(_run_stdio)
     finally:
         http.shutdown()

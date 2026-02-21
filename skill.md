@@ -67,6 +67,46 @@
   - 被缓存：加 `Cache-Control: no-store`，或在 KML 里用 `onExpire/expires`。
   - 刷新间隔被节流：服务端 `minRefreshPeriod` 生效。
   - NetworkLink 指向本地文件：导致 view 参数不回传。
+  - **内容为空**：`live.kml` 只有 `<Document>` 没有 `<Placemark>` 时，看起来就像“没动”；先用 tool 写入一个点再验证。
+
+### 本次踩坑记录（2026-02-21）
+
+- **Python 3.10 的时区坑**：`datetime.UTC` 仅在 Python 3.11+ 存在；3.10 需要用 `datetime.timezone.utc`（否则启动时报 `AttributeError: module 'datetime' has no attribute 'UTC'`）。
+- **STDIO 不是给人手打的**：FastMCP 的 `transport="stdio"` 期望 stdin 每行都是 JSON-RPC；在终端里按回车会送入 `\n`，触发 `Invalid JSON: EOF`。
+  - 解决：不要在交互终端里“手动输入”；让 Codex/Gemini 作为 MCP client 启动它。
+  - 兜底（便于人肉调试）：stdio reader 忽略空行/非 JSON（仅在 `isatty()` 时启用）。
+- **“不动”但其实在刷新**：看终端 HTTP access log 是否有 `GET /live.kml 200`；如果有，说明 NetworkLink 工作正常，下一步就检查 `live.kml` 是否确实包含要素。
+- **bootstrap 也可能带 query**：Earth Pro 有时会请求 `/bootstrap.kml?BBOX=...`（即便你没启用 view refresh）；服务端对未知 query 要容错/忽略即可。
+- **curl 502 / 走代理**：如果环境变量里有 `http_proxy/https_proxy/all_proxy`，`curl http://127.0.0.1:8765/...` 可能被代理接管导致 502；用 `curl --noproxy '*' ...` 直连本机。
+- **端口被占用**：`OSError: [Errno 48] Address already in use` → `lsof -nP -iTCP:8765 -sTCP:LISTEN` 找 PID 后 kill，或换端口。
+
+### 用 Python 作为 MCP client 驱动（用于本地自测）
+
+当你需要“模型/客户端调用 tool”来更新 KML（而不是只看 HTTP）时，可用 mcp 自带的 stdio client 做最小驱动：
+
+```bash
+python3 - <<'PY'
+import anyio
+from mcp.client.session import ClientSession
+from mcp.client.stdio import StdioServerParameters, stdio_client
+
+async def main():
+    params = StdioServerParameters(command="python3", args=["-m","gearth_mcp","--port","8765"])
+    async with stdio_client(params) as (read_stream, write_stream):
+        async with ClientSession(read_stream, write_stream) as session:
+            await session.initialize()
+            await session.call_tool("gearth.feature.add_placemark", {
+                "id":"pm_demo",
+                "lon":-118.4483, "lat":33.9776, "alt":0,
+                "name":"Fisherman's Village (LA)",
+                "description":"Double-click to fly here.",
+                "style":{"label_scale":1.2},
+            })
+            print("ok")
+
+anyio.run(main)
+PY
+```
 
 ## 这份 repo 的最小落地形态（对照）
 
@@ -75,4 +115,3 @@
 - `gearth_mcp/http_kml.py`：本地 HTTP feed + BBOX 解析记录
 - `gearth_mcp/app.py`：FastMCP tools + 启动 HTTP + stdio transport
 - `README.md`：启动与 Earth Pro 配置入口
-
